@@ -3,7 +3,11 @@ package app.focus.personal
 import app.focus.personal.network.FOCUS_API_KEY_HEADER
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -47,6 +51,21 @@ class ApplicationTest {
         }
         val response = client.get("/health")
         assertEquals(HttpStatusCode.OK, response.status)
+    }
+
+    @Test
+    fun testMisskeyRejectsNonDomainInstanceHost() = testApplication {
+        application {
+            module()
+        }
+        // ポート・パス付き、IP リテラル、localhost はいずれも SSRF 対策で拒否する
+        listOf("internal-host:8443/x#", "169.254.169.254", "localhost", "user@misskey.io").forEach { host ->
+            val response = client.post("/api/feed/misskey") {
+                contentType(ContentType.Application.Json)
+                setBody("""{"instanceUrl":"$host","apiToken":null,"query":"test"}""")
+            }
+            assertEquals(HttpStatusCode.BadRequest, response.status, host)
+        }
     }
 
     @Test

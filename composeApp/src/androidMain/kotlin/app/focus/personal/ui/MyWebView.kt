@@ -28,11 +28,15 @@ actual fun MyWebView(url: String, modifier: Modifier, onProgress: (Float) -> Uni
                     }
                 }
                 settings.javaScriptEnabled = true
-                loadUrl(url)
             }
         },
+        // update は factory の直後にも呼ばれるため、読み込みはここだけで行う。
+        // 再コンポーズで同じ URL を読み直さないよう、最後に読み込んだ URL を tag に覚えておく
         update = { webView ->
-            webView.loadUrl(url)
+            if (webView.tag != url) {
+                webView.tag = url
+                webView.loadUrl(url)
+            }
         },
         modifier = modifier,
     )

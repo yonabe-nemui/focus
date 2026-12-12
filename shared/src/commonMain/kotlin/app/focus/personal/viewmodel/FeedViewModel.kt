@@ -7,6 +7,7 @@ import app.focus.personal.model.RssItem
 import app.focus.personal.model.ThemeMode
 import app.focus.personal.model.ThemeSettings
 import app.focus.personal.network.BlueskyException
+import app.focus.personal.network.MisskeyClient
 import app.focus.personal.repository.FeedRepository
 import app.focus.personal.repository.MuteWordStore
 import io.github.aakira.napier.Napier
@@ -20,7 +21,7 @@ import kotlinx.coroutines.launch
 import kotlin.coroutines.CoroutineContext
 
 /** エラーの種別。文言化は UI 層がこの種別に応じてリソースから行う。 */
-enum class FeedErrorKind { GENERIC, LOGIN_FAILED, AUTH_CODE_INVALID, RATE_LIMITED }
+enum class FeedErrorKind { GENERIC, LOGIN_FAILED, AUTH_CODE_INVALID, RATE_LIMITED, INVALID_INSTANCE }
 
 sealed class FeedUiState {
     object Loading : FeedUiState()
@@ -162,8 +163,12 @@ class FeedViewModel(
     }
 
     fun saveMisskeySettings(instanceUrl: String, apiToken: String?) {
+        val host = MisskeyClient.normalizeInstanceHost(instanceUrl) ?: run {
+            _uiState.value = FeedUiState.Error("", FeedErrorKind.INVALID_INSTANCE)
+            return
+        }
         val settings = MisskeySettings(
-            instanceUrl = instanceUrl.trim().trimEnd('/'),
+            instanceUrl = host,
             apiToken = apiToken?.trim()?.takeIf { it.isNotEmpty() },
         )
         repository.saveMisskeySettings(settings)

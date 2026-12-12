@@ -93,4 +93,5 @@
     <string name="misskey_instance_url_placeholder">misskey.io</string>
     <string name="misskey_api_token_label">APIトークン（任意）</string>
     <string name="misskey_connect_button">接続</string>
+    <string name="misskey_invalid_instance_error">インスタンスURLが正しくありません。misskey.io のようにドメイン名を入力してください。</string>
 </resources>

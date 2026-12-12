@@ -14,6 +14,11 @@ application {
     applicationDefaultJvmArgs = listOf("-Dio.ktor.development=$isDevelopment")
 }
 
+// ローカル開発では API キーなしで起動する(本番は FOCUS_API_KEY 未設定だと起動しない)
+tasks.named<JavaExec>("run") {
+    environment("FOCUS_ALLOW_NO_API_KEY", "true")
+}
+
 // Dockerfile が参照するため、fat JAR の名前をバージョン付きにせず固定する
 ktor {
     fatJar {

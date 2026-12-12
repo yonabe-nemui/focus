@@ -56,12 +56,18 @@ iOS: `iosApp/` を Xcode で開く。
 
 # サーバーの JVM テスト
 .\gradlew.bat :server:test
+
+# 単一クラス・単一メソッドだけ実行
+.\gradlew.bat :shared:jvmTest --tests "app.focus.personal.repository.RssRepositoryTest"
+.\gradlew.bat :server:test --tests "app.focus.personal.ApplicationTest.testHealthEndpoint"
 ```
 
+macOS / Linux では `.\gradlew.bat` を `./gradlew` に読み替える。
+
 テストの場所:
-- `shared/src/commonTest/` — DateUtils の日付パーステスト等
-- `shared/src/jvmTest/` — RssRepository のテスト（インメモリ SQLite + MockEngine）
-- `server/src/test/` — Ktor エンドポイントテスト
+- `shared/src/commonTest/` — DateUtils（日付パース）・RelativeTime（相対時刻表示）
+- `shared/src/jvmTest/` — RssRepository（インメモリ SQLite + Ktor MockEngine）・PreferenceStore
+- `server/src/test/` — Ktor エンドポイントテスト（`/health` と `X-Api-Key` 認証）
 
 ## アーキテクチャ
 
@@ -76,6 +82,14 @@ iOS: `iosApp/` を Xcode で開く。
 `FeedRepository` の実装は2つあり、プラットフォームで使い分ける:
 - `RssRepository` — 各ソースへ直接アクセス（iOS・Desktop・Web で使用）
 - `ServerRssRepository` — 自前 Ktor サーバー経由でアクセス（Android で使用。`FocusApiClient` でサーバーの `/api/feed/*` を叩く）
+
+両者の共通処理（BlueSky ログイン・セッション/Misskey 設定・ミュートワード・ユーザー設定）は `BaseFeedRepository` にあり、永続化は `SessionStore` / `MuteWordStore` / `PreferenceStore` に分かれる。どの Store も `database == null`（Web・サーバー）を想定している。BlueSky ログインとトークン更新は `ServerRssRepository` でもサーバーを経由せず、端末から直接行う。
+
+**サーバー (`server/`)** は shared の `RssRepository` を `database = null` で再利用する薄いプロキシ。ローカルミュートワードはクライアント側で適用するため、サーバーは結果をそのまま返す。環境変数は `PORT`（既定 8080）と `FOCUS_API_KEY`（`/api` 配下で `X-Api-Key` ヘッダーを要求。ヘッダー名は shared の `FOCUS_API_KEY_HEADER`）。`FOCUS_API_KEY` が未設定なら起動しない。キーなしで起動できるのは `FOCUS_ALLOW_NO_API_KEY=true` のときだけで、`:server:run` はこれを自動で付ける。SSRF 対策として、Misskey の `instanceUrl` はドメイン名だけを受け付ける（`MisskeyClient.isValidInstanceHost`）。サーバーからの外向き通信は、OkHttp の DNS（`PublicOnlyDns`）でプライベート IP に解決される宛先を拒否する。Cloud Run へのデプロイは `server/DEPLOY.md` を参照。
+
+**Android の接続先**は `~/.gradle/gradle.properties`（リポジトリ側には書かない）の `focus.android.serverUrl` / `focus.android.serverUrl.release` / `focus.android.serverApiKey` から BuildConfig に入る。`resolveServerConfig()` と `DebugMenuHost` はビルドタイプ別ソースセット（`androidApp/src/debug/` と `src/release/`）で実装が異なる。debug は画面左下の DEBUG チップでローカル / Cloud Run を切り替え、release は no-op。
+
+**FeedViewModel の状態:** モバイルの単一カラム（`uiState`・`currentSource`）と、Desktop・タブレットのマルチカラム（`columnStates`）は別々の StateFlow だが、取得済みアイテムとページネーションカーソル（`cachedItems` / `paginationCursor`）は両方で共有する。BlueSky の取得に失敗したら `fetchBlueskyPageWithRetry` が refreshJwt でトークンを更新して1回だけ再試行する。
 
 **ネットワーククライアント** (`shared/src/commonMain/kotlin/.../network/`):
 - `GoogleRssClient` — Google News RSS (XML)
@@ -95,7 +109,8 @@ iOS: `iosApp/` を Xcode で開く。
 ## 実装上の注意事項
 
 - **スターインポート禁止** — `import package.*` は使わない
-- **文字列のハードコーディング禁止** — 表示文字列は `strings.xml` 等のリソースファイルに定義する
+- **文字列のハードコーディング禁止** — 表示文字列はリソースに定義する。共通 UI は `composeApp/src/commonMain/composeResources/values/strings.xml`（`Res.string.*`）、Android 専用（デバッグメニュー等）は `androidApp/src/main/res/values/strings.xml`。shared には文字列を持たせず、エラーは `FeedErrorKind` などの種別で返して UI 層で文言にする
+- **プラットフォーム別 UI** — `MyWebView`・`BindBackHandler`・`Clipboard`・`DynamicColor` は composeApp の `expect/actual`。追加・変更時は androidMain / iosMain / jvmMain / webMain の4つすべてに実装する
 - **SQLDelight の Boolean** — ネイティブ Boolean ではなく `INTEGER`（Long）で保存（`0L`/`1L`）
 - **開発中の DB マイグレーション** — スキーマ変更時はアプリをアンインストールして DB をリセット（Desktop は `~/.focus/focus.db` を削除）。本番運用時は `.sqm` によるマイグレーションが必要
 - **Ktor ContentNegotiation** — 全プラットフォームで JSON 設定を適用する（シリアライズに必須）

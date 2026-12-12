@@ -78,7 +78,8 @@ focus.android.serverApiKey=<Secret Manager に登録したキーと同じ値>
 ```
 
 - debug ビルドはこれまで通り `focus.android.serverUrl` (デフォルト `http://10.0.2.2:8080`)。
-  ローカルサーバーは `FOCUS_API_KEY` 未設定で起動すれば認証なしで動く。
+  ローカルサーバー(`.\gradlew.bat :server:run`)は `FOCUS_ALLOW_NO_API_KEY=true` が自動で付くため認証なしで動く。
+  それ以外(fat JAR の直接実行・Cloud Run)は `FOCUS_API_KEY` が未設定だと起動しない。
 - **debug ビルドの接続先切り替え**: 画面左下の「DEBUG」チップをタップするとダイアログで
   「ローカルサーバー」(`focus.android.serverUrl`) と「Cloud Run」(`focus.android.serverUrl.release` +
   API キー) を切り替えられる。選択は SharedPreferences に保持され、切り替え時はアプリが再生成される。

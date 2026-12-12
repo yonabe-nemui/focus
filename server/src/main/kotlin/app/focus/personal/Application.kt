@@ -28,6 +28,12 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
 import kotlinx.serialization.json.Json
+import okhttp3.Dns
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
+import java.net.UnknownHostException
+import java.security.MessageDigest
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation as ClientContentNegotiation
 
 private const val DEFAULT_PORT = 8080
@@ -35,22 +41,63 @@ private const val DEFAULT_PORT = 8080
 fun main() {
     // Cloud Run 等の PaaS はリッスンすべきポートを PORT 環境変数で指定してくる
     val port = System.getenv("PORT")?.toIntOrNull() ?: DEFAULT_PORT
-    embeddedServer(Netty, port = port, host = "0.0.0.0", module = { module() })
+    val apiKey = System.getenv("FOCUS_API_KEY")?.takeIf { it.isNotBlank() }
+    // 設定漏れで /api が無認証公開されるのを防ぐため、キーなしの起動は明示的に許可した場合のみ
+    // (ローカル開発用。:server:run は build.gradle.kts で FOCUS_ALLOW_NO_API_KEY=true を渡す)
+    check(apiKey != null || System.getenv("FOCUS_ALLOW_NO_API_KEY") == "true") {
+        "FOCUS_API_KEY is not set. Set FOCUS_ALLOW_NO_API_KEY=true to run without authentication (local only)."
+    }
+    embeddedServer(Netty, port = port, host = "0.0.0.0", module = { module(apiKey) })
         .start(wait = true)
 }
 
+/** 定数時間で比較する(タイミング差からキーを推測されないように)。 */
+private fun isValidApiKey(provided: String?, expected: String): Boolean =
+    provided != null && MessageDigest.isEqual(provided.toByteArray(), expected.toByteArray())
+
+/** ループバック・プライベート・リンクローカル(メタデータサーバー含む)等、外部公開されていないアドレスか。 */
+private fun InetAddress.isNonPublic(): Boolean {
+    if (isLoopbackAddress || isSiteLocalAddress || isLinkLocalAddress || isAnyLocalAddress || isMulticastAddress) {
+        return true
+    }
+    val bytes = address
+    return when (this) {
+        // 100.64.0.0/10 (CGNAT)
+        is Inet4Address -> bytes[0] == 100.toByte() && (bytes[1].toInt() and 0xC0) == 0x40
+
+        // fc00::/7 (ユニークローカル)
+        is Inet6Address -> (bytes[0].toInt() and 0xFE) == 0xFC
+
+        else -> false
+    }
+}
+
+/**
+ * 外向きリクエストの名前解決で非公開アドレスを拒否する。
+ * 接続直前の解決結果を検査するため、DNS リバインディングで事前チェックを迂回されることもない。
+ */
+private object PublicOnlyDns : Dns {
+    override fun lookup(hostname: String): List<InetAddress> {
+        val addresses = Dns.SYSTEM.lookup(hostname)
+        if (addresses.any { it.isNonPublic() }) {
+            throw UnknownHostException("Non-public address is not allowed: $hostname")
+        }
+        return addresses
+    }
+}
+
 // ミュートワードのフィルタはクライアント側（MuteWordStore）で行うため、サーバーは素通しで返す。
-fun Application.module(apiKey: String? = System.getenv("FOCUS_API_KEY")?.takeIf { it.isNotBlank() }) {
+fun Application.module(apiKey: String? = null) {
     install(ContentNegotiation) {
         json(Json { ignoreUnknownKeys = true })
     }
 
-    // FOCUS_API_KEY が設定されている場合のみ /api 配下を保護する
+    // API キーが設定されている場合は /api 配下を保護する
     // （公開 URL で運用するため。/health は監視用に無認証のまま）
     if (apiKey != null) {
         intercept(ApplicationCallPipeline.Plugins) {
             if (call.request.path().startsWith("/api") &&
-                call.request.headers[FOCUS_API_KEY_HEADER] != apiKey
+                !isValidApiKey(call.request.headers[FOCUS_API_KEY_HEADER], apiKey)
             ) {
                 call.respond(HttpStatusCode.Unauthorized, mapOf("error" to "unauthorized"))
                 finish()
@@ -59,6 +106,9 @@ fun Application.module(apiKey: String? = System.getenv("FOCUS_API_KEY")?.takeIf 
     }
 
     val httpClient = HttpClient(OkHttp) {
+        engine {
+            config { dns(PublicOnlyDns) }
+        }
         install(ClientContentNegotiation) {
             json(Json { ignoreUnknownKeys = true })
         }
@@ -94,6 +144,10 @@ fun Application.module(apiKey: String? = System.getenv("FOCUS_API_KEY")?.takeIf 
             post("/feed/misskey") {
                 try {
                     val request = call.receive<MisskeyFeedRequest>()
+                    if (!MisskeyClient.isValidInstanceHost(request.instanceUrl)) {
+                        call.respond(HttpStatusCode.BadRequest, mapOf("error" to "invalid instance host"))
+                        return@post
+                    }
                     val settings = MisskeySettings(instanceUrl = request.instanceUrl, apiToken = request.apiToken)
                     val items = repository.fetchMisskeyPage(request.query, settings, request.untilId)
                     call.respond(items)

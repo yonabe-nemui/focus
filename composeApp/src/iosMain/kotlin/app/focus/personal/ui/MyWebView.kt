@@ -24,15 +24,19 @@ private class FocusNavigationDelegate(private val onProgress: (Float) -> Unit, p
 @Composable
 actual fun MyWebView(url: String, modifier: Modifier, onProgress: (Float) -> Unit, onTitle: (String) -> Unit) {
     val delegate = remember { FocusNavigationDelegate(onProgress, onTitle) }
+    // update は factory の直後にも呼ばれるため、読み込みはここだけで行い、同じ URL は読み直さない
+    val loadedUrl = remember { arrayOfNulls<String>(1) }
     UIKitView(
         factory = {
             WKWebView().apply {
                 navigationDelegate = delegate
-                loadRequest(NSURLRequest(NSURL(string = url)))
             }
         },
         update = { webView ->
-            webView.loadRequest(NSURLRequest(NSURL(string = url)))
+            if (loadedUrl[0] != url) {
+                loadedUrl[0] = url
+                webView.loadRequest(NSURLRequest(NSURL(string = url)))
+            }
         },
         modifier = modifier,
     )
