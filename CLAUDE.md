@@ -89,7 +89,7 @@ macOS / Linux では `.\gradlew.bat` を `./gradlew` に読み替える。
 
 **Android の接続先**は `~/.gradle/gradle.properties`（リポジトリ側には書かない）の `focus.android.serverUrl` / `focus.android.serverUrl.release` / `focus.android.serverApiKey` から BuildConfig に入る。`resolveServerConfig()` と `DebugMenuHost` はビルドタイプ別ソースセット（`androidApp/src/debug/` と `src/release/`）で実装が異なる。debug は画面左下の DEBUG チップでローカル / Cloud Run を切り替え、release は no-op。
 
-**FeedViewModel の状態:** モバイルの単一カラム（`uiState`・`currentSource`）と、Desktop・タブレットのマルチカラム（`columnStates`）は別々の StateFlow だが、取得済みアイテムとページネーションカーソル（`cachedItems` / `paginationCursor`）は両方で共有する。BlueSky の取得に失敗したら `fetchBlueskyPageWithRetry` が refreshJwt でトークンを更新して1回だけ再試行する。
+**FeedViewModel の状態:** モバイルの単一カラム（`uiState`・`currentSource`）と、Desktop・タブレットのマルチカラム（`columnStates`）は別々の StateFlow だが、取得済みアイテムとページネーションカーソル（`cachedItems` / `paginationCursor`）は両方で共有する。BlueSky の取得で `BlueskyException.SessionExpired`（トークンの期限切れ・無効）が起きたときだけ、`fetchBlueskyPageWithRetry` が refreshJwt でトークンを更新して1回だけ再試行する。それ以外のエラーはそのまま UI に出す。サーバー経由のときは、サーバーが 401 に `X-Focus-Error: bluesky-session-expired` を付けて返す。これで API キー不一致の 401 と区別し、`FocusApiClient` が `SessionExpired` に変換する。各ソースの取得失敗は空リストにせず例外として返す。例外は Google ニュースだけで、トピックごとに失敗を握りつぶし、取得できた分を返す。
 
 **ネットワーククライアント** (`shared/src/commonMain/kotlin/.../network/`):
 - `GoogleRssClient` — Google News RSS (XML)

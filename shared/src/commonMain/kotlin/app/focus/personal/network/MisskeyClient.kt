@@ -8,6 +8,8 @@ import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.http.ContentType
 import io.ktor.http.contentType
+import io.ktor.http.isSuccess
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -36,31 +38,42 @@ class MisskeyClient(private val client: HttpClient) {
         token: String? = null,
         untilId: String? = null,
     ): List<MisskeyNote> {
-        require(isValidInstanceHost(instanceUrl)) { "Invalid Misskey instance host" }
-        val requestBody = buildJsonObject {
-            put("query", query)
-            put("limit", limit)
-            if (token != null) put("i", token)
-            if (untilId != null) put("untilId", untilId)
-        }
-        Napier.d("Misskey searchNotes: https://$instanceUrl/api/notes/search query=$query untilId=$untilId")
-        return client.post("https://$instanceUrl/api/notes/search") {
-            contentType(ContentType.Application.Json)
-            setBody(requestBody)
-        }.body()
+        Napier.d("Misskey searchNotes: query=$query untilId=$untilId")
+        return postNotes(
+            instanceUrl,
+            "notes/search",
+            buildJsonObject {
+                put("query", query)
+                put("limit", limit)
+                if (token != null) put("i", token)
+                if (untilId != null) put("untilId", untilId)
+            },
+        )
     }
 
     suspend fun getHomeTimeline(instanceUrl: String, token: String, limit: Int = 20, untilId: String? = null): List<MisskeyNote> {
+        Napier.d("Misskey getHomeTimeline: untilId=$untilId")
+        return postNotes(
+            instanceUrl,
+            "notes/timeline",
+            buildJsonObject {
+                put("limit", limit)
+                put("i", token)
+                if (untilId != null) put("untilId", untilId)
+            },
+        )
+    }
+
+    // エラー時は Misskey がエラーオブジェクトを返すため、ノート一覧としてデコードする前にステータスを確認する
+    private suspend fun postNotes(instanceUrl: String, endpoint: String, requestBody: JsonObject): List<MisskeyNote> {
         require(isValidInstanceHost(instanceUrl)) { "Invalid Misskey instance host" }
-        val requestBody = buildJsonObject {
-            put("limit", limit)
-            put("i", token)
-            if (untilId != null) put("untilId", untilId)
-        }
-        Napier.d("Misskey getHomeTimeline: https://$instanceUrl/api/notes/timeline untilId=$untilId")
-        return client.post("https://$instanceUrl/api/notes/timeline") {
+        val response = client.post("https://$instanceUrl/api/$endpoint") {
             contentType(ContentType.Application.Json)
             setBody(requestBody)
-        }.body()
+        }
+        if (!response.status.isSuccess()) {
+            throw Exception("Misskey $endpoint failed [${response.status}]")
+        }
+        return response.body()
     }
 }

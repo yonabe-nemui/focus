@@ -4,7 +4,10 @@ import app.focus.personal.model.BlueskySession
 import app.focus.personal.model.MisskeySettings
 import app.focus.personal.network.BlueSkyFeedRequest
 import app.focus.personal.network.BlueskyClient
+import app.focus.personal.network.BlueskyException
+import app.focus.personal.network.ERROR_BLUESKY_SESSION_EXPIRED
 import app.focus.personal.network.FOCUS_API_KEY_HEADER
+import app.focus.personal.network.FOCUS_ERROR_HEADER
 import app.focus.personal.network.FocusJson
 import app.focus.personal.network.GoogleRssClient
 import app.focus.personal.network.MisskeyClient
@@ -24,6 +27,7 @@ import io.ktor.server.netty.Netty
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.request.path
 import io.ktor.server.request.receive
+import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.routing.RoutingContext
 import io.ktor.server.routing.get
@@ -153,7 +157,13 @@ fun Application.module(apiKey: String? = null) {
                     val session = request.accessJwt?.takeIf { it.isNotEmpty() }?.let {
                         BlueskySession(accessJwt = it, refreshJwt = "", handle = "", did = "")
                     }
-                    call.respond(repository.fetchBlueskyPage(request.query, session, request.cursor))
+                    try {
+                        call.respond(repository.fetchBlueskyPage(request.query, session, request.cursor))
+                    } catch (e: BlueskyException.SessionExpired) {
+                        // クライアントがセッションを更新して再試行できるよう、API キー不一致の 401 と区別して返す
+                        call.response.header(FOCUS_ERROR_HEADER, ERROR_BLUESKY_SESSION_EXPIRED)
+                        call.respond(HttpStatusCode.Unauthorized, mapOf("error" to ERROR_BLUESKY_SESSION_EXPIRED))
+                    }
                 }
             }
             post("/feed/misskey") {

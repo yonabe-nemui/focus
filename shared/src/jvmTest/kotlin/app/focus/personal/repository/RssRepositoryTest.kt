@@ -2,19 +2,26 @@ package app.focus.personal.repository
 
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import app.focus.personal.db.FocusDatabase
+import app.focus.personal.model.BlueskySession
+import app.focus.personal.model.MisskeySettings
 import app.focus.personal.network.BlueskyClient
+import app.focus.personal.network.BlueskyException
+import app.focus.personal.network.FocusJson
 import app.focus.personal.network.GoogleRssClient
 import app.focus.personal.network.MisskeyClient
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.test.runTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 
 class RssRepositoryTest {
 
@@ -103,5 +110,57 @@ class RssRepositoryTest {
 
         // 削除も DB に反映されている
         assertEquals(emptyList(), createRepository().fetchMuteWords())
+    }
+
+    // 全リクエストに同じステータス・本文を返す Repository
+    private fun createRepositoryResponding(status: HttpStatusCode, body: String): RssRepository {
+        val client = HttpClient(
+            MockEngine { _ ->
+                respond(content = body, status = status, headers = headersOf(HttpHeaders.ContentType, "application/json"))
+            },
+        ) {
+            install(ContentNegotiation) { json(FocusJson) }
+        }
+        return RssRepository(
+            database = database,
+            googleApi = GoogleRssClient(client),
+            blueskyApi = BlueskyClient(client),
+            misskeyApi = MisskeyClient(client),
+        )
+    }
+
+    private val session = BlueskySession(accessJwt = "access", refreshJwt = "refresh", handle = "user.bsky.social", did = "did:plc:test")
+
+    @Test
+    fun testMisskeyFailureIsThrownInsteadOfEmptyFeed() = runTest {
+        val repository = createRepositoryResponding(
+            HttpStatusCode.Unauthorized,
+            """{"error":{"message":"Credential required.","code":"CREDENTIAL_REQUIRED"}}""",
+        )
+
+        assertFailsWith<Exception> {
+            repository.fetchMisskeyPage(query = "", settings = MisskeySettings("misskey.io", apiToken = "token"))
+        }
+    }
+
+    @Test
+    fun testBlueskyExpiredTokenIsSessionExpired() = runTest {
+        val repository = createRepositoryResponding(
+            HttpStatusCode.BadRequest,
+            """{"error":"ExpiredToken","message":"Token has expired"}""",
+        )
+
+        assertFailsWith<BlueskyException.SessionExpired> {
+            repository.fetchBlueskyPage(query = "", session = session)
+        }
+    }
+
+    @Test
+    fun testBlueskyServerErrorIsNotSessionExpired() = runTest {
+        val repository = createRepositoryResponding(HttpStatusCode.InternalServerError, """{"error":"InternalServerError"}""")
+
+        assertFailsWith<BlueskyException.Http> {
+            repository.fetchBlueskyPage(query = "", session = session)
+        }
     }
 }

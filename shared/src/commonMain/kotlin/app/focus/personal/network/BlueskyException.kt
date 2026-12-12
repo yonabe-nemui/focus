@@ -15,6 +15,12 @@ sealed class BlueskyException(message: String) : Exception(message) {
     /** レートリミット (HTTP 429 / RateLimitExceeded)。時間を置いてリトライが必要。 */
     class RateLimited : BlueskyException("Rate limit exceeded")
 
+    /**
+     * ログイン後の API 呼び出しでアクセストークンが期限切れ・無効になった。
+     * refreshJwt でセッションを更新すれば回復できる、唯一のエラー種別。
+     */
+    class SessionExpired : BlueskyException("Session expired")
+
     /** 認証失敗（2FA 以外の 401）。 */
     class Unauthorized(body: String) : BlueskyException("Unauthorized: $body")
 

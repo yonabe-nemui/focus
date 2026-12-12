@@ -25,6 +25,14 @@ data class MisskeyFeedRequest(val instanceUrl: String, val apiToken: String?, va
 /** サーバーの /api 配下を保護する簡易認証ヘッダー名（サーバー側と共有） */
 const val FOCUS_API_KEY_HEADER = "X-Api-Key"
 
+/**
+ * サーバーがエラーの種別を伝えるレスポンスヘッダー(サーバー側と共有)。
+ * API キー不一致と同じ 401 でも、BlueSky セッション切れ([ERROR_BLUESKY_SESSION_EXPIRED])なら
+ * クライアントはセッションを更新して再試行できる。
+ */
+const val FOCUS_ERROR_HEADER = "X-Focus-Error"
+const val ERROR_BLUESKY_SESSION_EXPIRED = "bluesky-session-expired"
+
 class FocusApiClient(private val client: HttpClient, private val baseUrl: String, private val apiKey: String? = null) {
     private fun HttpRequestBuilder.applyApiKey() {
         apiKey?.let { header(FOCUS_API_KEY_HEADER, it) }
@@ -32,6 +40,7 @@ class FocusApiClient(private val client: HttpClient, private val baseUrl: String
 
     // 401(API キー不一致)等を JSON のデコード失敗ではなく HTTP エラーとして扱う
     private suspend inline fun <reified T> HttpResponse.bodyOrThrow(label: String): T {
+        if (headers[FOCUS_ERROR_HEADER] == ERROR_BLUESKY_SESSION_EXPIRED) throw BlueskyException.SessionExpired()
         if (!status.isSuccess()) throw Exception("$label error: $status")
         return body()
     }

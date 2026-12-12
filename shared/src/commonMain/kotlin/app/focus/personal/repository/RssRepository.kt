@@ -116,13 +116,14 @@ class RssRepository(
     }
 
     override suspend fun fetchMisskeyPage(query: String, settings: MisskeySettings, untilId: String?): List<RssItem> {
+        // 失敗は空のフィードにせず例外のまま返し、UI でエラーとリトライを表示する(BlueSky と同じ扱い)
         val token = settings.apiToken
         val notes = when {
             token != null && query.isEmpty() ->
-                fetchSafe("Misskey home") { misskeyApi.getHomeTimeline(settings.instanceUrl, token, untilId = untilId) }
+                misskeyApi.getHomeTimeline(settings.instanceUrl, token, untilId = untilId)
 
             query.isNotEmpty() ->
-                fetchSafe("Misskey search") { misskeyApi.searchNotes(settings.instanceUrl, query, token = token, untilId = untilId) }
+                misskeyApi.searchNotes(settings.instanceUrl, query, token = token, untilId = untilId)
 
             else -> emptyList()
         }

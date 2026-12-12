@@ -76,6 +76,8 @@ class BlueskyClient(private val client: HttpClient) {
         val response = client.get("$baseUrl/app.bsky.actor.getPreferences") {
             header("Authorization", "Bearer ${session.accessJwt}")
         }
+        // 失敗時にエラー本文を「ミュートワードなし」と解釈してキャッシュしないよう、先にステータスを確認する
+        response.throwIfFailed("getPreferences")
         val prefs = FocusJson.parseToJsonElement(response.body<String>()).jsonObject["preferences"]?.jsonArray
             ?: return emptyList()
         val mutedWordsPref = prefs.firstOrNull {
@@ -93,11 +95,7 @@ class BlueskyClient(private val client: HttpClient) {
             if (cursor != null) parameter("cursor", cursor)
         }
         Napier.d("getTimeline: status=${response.status}")
-        if (response.status != HttpStatusCode.OK) {
-            val errorBody = response.body<String>()
-            Napier.e("getTimeline failed [${response.status}]: $errorBody")
-            throw Exception("getTimeline failed [${response.status}]: $errorBody")
-        }
+        response.throwIfFailed("getTimeline")
         val result = response.body<BlueskyTimelineResponse>()
         Napier.d("getTimeline: got ${result.feed.size} posts")
         return result
@@ -118,10 +116,24 @@ class BlueskyClient(private val client: HttpClient) {
             }
             if (cursor != null) parameter("cursor", cursor)
         }
-        if (response.status != HttpStatusCode.OK) {
-            val errorBody = response.body<String>()
-            throw Exception("searchPosts failed [${response.status}]: $errorBody")
-        }
+        response.throwIfFailed("searchPosts")
         return response.body()
+    }
+
+    /**
+     * 認証付き API の失敗を例外にする。トークンの期限切れ・無効は [BlueskyException.SessionExpired] にして、
+     * 呼び出し側がセッション更新で回復できるものとそれ以外を区別できるようにする。
+     * (期限切れは HTTP 400 + `ExpiredToken`、無効なトークンは 401 で返る)
+     */
+    private suspend fun HttpResponse.throwIfFailed(label: String) {
+        if (status == HttpStatusCode.OK) return
+        val errorBody = body<String>()
+        if (status == HttpStatusCode.Unauthorized ||
+            errorBody.contains("ExpiredToken") ||
+            errorBody.contains("InvalidToken")
+        ) {
+            throw BlueskyException.SessionExpired()
+        }
+        throw BlueskyException.Http(status.toString(), errorBody)
     }
 }

@@ -329,19 +329,13 @@ class FeedViewModel(
             val result = repository.fetchBlueskyPage(query = query, session = session, cursor = cursor)
             Napier.i("BlueSky: fetched ${result.items.size} items")
             result
-        } catch (e: Exception) {
-            Napier.w("BlueSky: fetch failed (${e.message}), refreshing token")
-            try {
-                val newSession = repository.refreshBlueskySession(session.refreshJwt)
-                _blueskySession.value = newSession
-                Napier.i("BlueSky: token refreshed, retrying fetch")
-                val result = repository.fetchBlueskyPage(query = query, session = newSession, cursor = cursor)
-                Napier.i("BlueSky: retry fetched ${result.items.size} items")
-                result
-            } catch (retryEx: Exception) {
-                Napier.e("BlueSky: retry also failed: ${retryEx.message}")
-                throw retryEx
-            }
+        } catch (e: BlueskyException.SessionExpired) {
+            // セッション切れのときだけ更新して 1 回再試行する。通信エラー等は更新しても直らないのでそのまま投げる
+            Napier.w("BlueSky: session expired, refreshing token")
+            val newSession = repository.refreshBlueskySession(session.refreshJwt)
+            _blueskySession.value = newSession
+            Napier.i("BlueSky: token refreshed, retrying fetch")
+            repository.fetchBlueskyPage(query = query, session = newSession, cursor = cursor)
         }
     }
 
