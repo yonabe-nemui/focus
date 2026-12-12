@@ -15,7 +15,6 @@ import io.ktor.client.statement.HttpResponse
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -23,8 +22,6 @@ import kotlinx.serialization.json.jsonPrimitive
 class BlueskyClient(private val client: HttpClient) {
     private val baseUrl = "https://bsky.social/xrpc"
     private val publicApiUrl = "https://public.api.bsky.app/xrpc"
-
-    private val json = Json { ignoreUnknownKeys = true }
 
     suspend fun createSession(handle: String, appPassword: String, authCode: String? = null): BlueskySession {
         val response: HttpResponse = client.post("$baseUrl/com.atproto.server.createSession") {
@@ -41,7 +38,7 @@ class BlueskyClient(private val client: HttpClient) {
         Napier.d("BlueSky createSession status: ${response.status}")
 
         if (response.status == HttpStatusCode.OK) {
-            return json.decodeFromString<BlueskySession>(responseBody)
+            return FocusJson.decodeFromString<BlueskySession>(responseBody)
         }
         if (response.status == HttpStatusCode.TooManyRequests ||
             responseBody.contains("RateLimitExceeded", ignoreCase = true)
@@ -79,7 +76,7 @@ class BlueskyClient(private val client: HttpClient) {
         val response = client.get("$baseUrl/app.bsky.actor.getPreferences") {
             header("Authorization", "Bearer ${session.accessJwt}")
         }
-        val prefs = json.parseToJsonElement(response.body<String>()).jsonObject["preferences"]?.jsonArray
+        val prefs = FocusJson.parseToJsonElement(response.body<String>()).jsonObject["preferences"]?.jsonArray
             ?: return emptyList()
         val mutedWordsPref = prefs.firstOrNull {
             it.jsonObject["\$type"]?.jsonPrimitive?.content == "app.bsky.actor.defs#mutedWordsPref"

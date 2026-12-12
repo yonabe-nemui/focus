@@ -30,29 +30,26 @@ class FocusApiClient(private val client: HttpClient, private val baseUrl: String
         apiKey?.let { header(FOCUS_API_KEY_HEADER, it) }
     }
 
-    suspend fun fetchGoogleFeed(): List<RssItem> = client.get("$baseUrl/api/feed/google") { applyApiKey() }.body()
-
-    suspend fun fetchBlueskyPage(accessJwt: String?, query: String, cursor: String?): PagedFeedResponse {
-        val response: HttpResponse = client.post("$baseUrl/api/feed/bluesky") {
-            applyApiKey()
-            contentType(ContentType.Application.Json)
-            setBody(BlueSkyFeedRequest(accessJwt = accessJwt, query = query, cursor = cursor))
-        }
-        if (!response.status.isSuccess()) {
-            throw Exception("BlueSky feed error: ${response.status}")
-        }
-        return response.body()
+    // 401(API キー不一致)等を JSON のデコード失敗ではなく HTTP エラーとして扱う
+    private suspend inline fun <reified T> HttpResponse.bodyOrThrow(label: String): T {
+        if (!status.isSuccess()) throw Exception("$label error: $status")
+        return body()
     }
 
-    suspend fun fetchMisskeyPage(instanceUrl: String, apiToken: String?, query: String, untilId: String?): List<RssItem> {
-        val response: HttpResponse = client.post("$baseUrl/api/feed/misskey") {
-            applyApiKey()
-            contentType(ContentType.Application.Json)
-            setBody(MisskeyFeedRequest(instanceUrl = instanceUrl, apiToken = apiToken, query = query, untilId = untilId))
-        }
-        if (!response.status.isSuccess()) {
-            throw Exception("Misskey feed error: ${response.status}")
-        }
-        return response.body()
+    private suspend inline fun <reified T> postJson(path: String, payload: T): HttpResponse = client.post("$baseUrl$path") {
+        applyApiKey()
+        contentType(ContentType.Application.Json)
+        setBody(payload)
     }
+
+    suspend fun fetchGoogleFeed(): List<RssItem> = client.get("$baseUrl/api/feed/google") { applyApiKey() }.bodyOrThrow("Google feed")
+
+    suspend fun fetchBlueskyPage(accessJwt: String?, query: String, cursor: String?): PagedFeedResponse =
+        postJson("/api/feed/bluesky", BlueSkyFeedRequest(accessJwt = accessJwt, query = query, cursor = cursor))
+            .bodyOrThrow("BlueSky feed")
+
+    suspend fun fetchMisskeyPage(instanceUrl: String, apiToken: String?, query: String, untilId: String?): List<RssItem> = postJson(
+        "/api/feed/misskey",
+        MisskeyFeedRequest(instanceUrl = instanceUrl, apiToken = apiToken, query = query, untilId = untilId),
+    ).bodyOrThrow("Misskey feed")
 }

@@ -105,8 +105,9 @@ class RssRepository(
             }
         }
 
+        val mutedMatchers = mutedWords.map(MuteWordStore::mutedWordMatcher)
         val items = posts
-            .filter { post -> mutedWords.none { MuteWordStore.matchesMutedWord(post.record.text, it) } }
+            .filter { post -> mutedMatchers.none { it(post.record.text) } }
             .map { it.toRssItem() }
             .sortedByDescending { it.pubDateMillis }
             .let(muteWordStore::filter)

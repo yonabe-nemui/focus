@@ -3,6 +3,7 @@ package app.focus.personal
 import app.focus.personal.db.FocusDatabase
 import app.focus.personal.network.BlueskyClient
 import app.focus.personal.network.FocusApiClient
+import app.focus.personal.network.FocusJson
 import app.focus.personal.network.GoogleRssClient
 import app.focus.personal.network.MisskeyClient
 import app.focus.personal.repository.FeedRepository
@@ -10,11 +11,11 @@ import app.focus.personal.repository.RssRepository
 import app.focus.personal.repository.ServerRssRepository
 import app.focus.personal.viewmodel.FeedViewModel
 import io.ktor.client.HttpClient
+import io.ktor.client.HttpClientConfig
 import io.ktor.client.engine.HttpClientEngineFactory
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.serialization.json.Json
 
 /**
  * 各プラットフォームのエントリーポイントから呼ぶ共通ファクトリ。
@@ -51,16 +52,11 @@ fun createFeedViewModel(
     return FeedViewModel(repository, scope)
 }
 
-private fun createHttpClient(engine: HttpClientEngineFactory<*>?): HttpClient = if (engine != null) {
-    HttpClient(engine) {
+private fun createHttpClient(engine: HttpClientEngineFactory<*>?): HttpClient {
+    val config: HttpClientConfig<*>.() -> Unit = {
         install(ContentNegotiation) {
-            json(Json { ignoreUnknownKeys = true })
+            json(FocusJson)
         }
     }
-} else {
-    HttpClient {
-        install(ContentNegotiation) {
-            json(Json { ignoreUnknownKeys = true })
-        }
-    }
+    return if (engine != null) HttpClient(engine, config) else HttpClient(config)
 }

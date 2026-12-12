@@ -11,19 +11,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Clear
-import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -31,7 +21,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -40,22 +29,16 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import app.focus.personal.model.BlueskySession
 import app.focus.personal.model.MisskeySettings
 import app.focus.personal.model.RssItem
-import app.focus.personal.ui.components.EmptyState
-import app.focus.personal.ui.components.ErrorState
-import app.focus.personal.ui.components.FeedItem
-import app.focus.personal.ui.components.FeedListSkeleton
+import app.focus.personal.ui.components.FeedContent
+import app.focus.personal.ui.components.FeedSearchField
 import app.focus.personal.ui.components.SectionDivider
-import app.focus.personal.ui.components.feedErrorMessage
 import app.focus.personal.ui.components.icon
 import app.focus.personal.ui.components.sourceDisplayName
 import app.focus.personal.ui.theme.FocusSpacing
@@ -64,12 +47,8 @@ import app.focus.personal.viewmodel.FeedUiState
 import app.focus.personal.viewmodel.FeedViewModel
 import focus.composeapp.generated.resources.Res
 import focus.composeapp.generated.resources.app_name
-import focus.composeapp.generated.resources.cd_clear
 import focus.composeapp.generated.resources.cd_refresh
 import focus.composeapp.generated.resources.cd_settings
-import focus.composeapp.generated.resources.empty_feed
-import focus.composeapp.generated.resources.empty_search_results
-import focus.composeapp.generated.resources.search_placeholder
 import org.jetbrains.compose.resources.stringResource
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -132,9 +111,9 @@ fun MultiColumnFeedScreen(
                         onSaveMisskey = { url, token -> viewModel.saveMisskeySettings(url, token) },
                         searchQuery = searchQueries[source].orEmpty(),
                         onQueryChange = { query -> viewModel.setSearchQuery(source, query) },
-                        onSearch = { query -> viewModel.searchColumnFeed(source, query) },
+                        onSearch = { query -> viewModel.search(source, query) },
                         onOpenInBrowser = onOpenInBrowser,
-                        onAddMuteWord = { word -> viewModel.addMuteWordAndRefreshFeed(word) },
+                        onAddMuteWord = { word -> viewModel.addMuteWord(word) },
                         onLoadMore = { viewModel.loadMore(source) },
                         modifier = Modifier
                             .width(columnWidth)
@@ -168,7 +147,7 @@ private fun FeedColumn(
     onLoadMore: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val hasSearch = source == FeedSource.BLUESKY || source == FeedSource.MISSKEY
+    val hasSearch = source.isSns
     val needsAuth = (source == FeedSource.BLUESKY && blueskySession == null) ||
         (source == FeedSource.MISSKEY && misskeySettings == null)
     val isLoading = uiState is FeedUiState.Loading
@@ -210,34 +189,15 @@ private fun FeedColumn(
                     }
                 }
                 if (hasSearch && !needsAuth) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { onQueryChange(it.replace("\n", "")) },
-                        placeholder = { Text(stringResource(Res.string.search_placeholder), style = MaterialTheme.typography.bodySmall) },
-                        leadingIcon = {
-                            Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(16.dp))
-                        },
-                        trailingIcon = {
-                            if (searchQuery.isNotEmpty()) {
-                                IconButton(onClick = { onSearch("") }) {
-                                    Icon(
-                                        Icons.Default.Clear,
-                                        contentDescription = stringResource(Res.string.cd_clear),
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
-                            }
-                        },
+                    FeedSearchField(
+                        query = searchQuery,
+                        onQueryChange = onQueryChange,
+                        onSearch = onSearch,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = FocusSpacing.sm)
                             .padding(bottom = FocusSpacing.sm),
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodySmall,
-                        // M3 SearchBar 風の丸形フィールド
-                        shape = RoundedCornerShape(percent = 50),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { onSearch(searchQuery) }),
+                        compact = true,
                     )
                 }
             }
@@ -259,75 +219,15 @@ private fun FeedColumn(
                     onSave = onSaveMisskey,
                 )
 
-            else -> ColumnFeedList(
+            else -> FeedContent(
                 uiState = uiState,
-                onItemClick = onItemClick,
                 isSearching = searchQuery.isNotBlank(),
                 onRetry = onRefresh,
+                onItemClick = onItemClick,
                 onOpenInBrowser = onOpenInBrowser,
                 onAddMuteWord = onAddMuteWord,
                 onLoadMore = onLoadMore,
             )
         }
-    }
-}
-
-@Composable
-private fun ColumnFeedList(
-    uiState: FeedUiState,
-    onItemClick: (RssItem) -> Unit,
-    isSearching: Boolean,
-    onRetry: () -> Unit,
-    onOpenInBrowser: (String) -> Unit,
-    onAddMuteWord: (String) -> Unit,
-    onLoadMore: () -> Unit,
-) {
-    when (uiState) {
-        is FeedUiState.Loading -> FeedListSkeleton(modifier = Modifier.fillMaxSize())
-
-        is FeedUiState.Success -> {
-            if (uiState.items.isEmpty()) {
-                EmptyState(
-                    icon = if (isSearching) Icons.Default.SearchOff else Icons.Default.Inbox,
-                    message = stringResource(
-                        if (isSearching) Res.string.empty_search_results else Res.string.empty_feed,
-                    ),
-                )
-            } else {
-                // モバイルと同じ末尾検知で次ページを読み込む(BlueSky/Misskey のみ ViewModel 側で有効)
-                val lazyListState = rememberLazyListState()
-                val shouldLoadMore by remember {
-                    derivedStateOf {
-                        val layoutInfo = lazyListState.layoutInfo
-                        val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index
-                            ?: return@derivedStateOf false
-                        lastVisible >= layoutInfo.totalItemsCount - 3
-                    }
-                }
-                LaunchedEffect(shouldLoadMore) {
-                    if (shouldLoadMore) onLoadMore()
-                }
-                LazyColumn(
-                    state = lazyListState,
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    items(uiState.items, key = { it.link }) { item ->
-                        FeedItem(
-                            item = item,
-                            onClick = onItemClick,
-                            onOpenInBrowser = { onOpenInBrowser(it.link) },
-                            onAddMuteWord = onAddMuteWord,
-                            // リフレッシュ時の新着マージ・ミュートによる除外をアニメーションさせる
-                            modifier = Modifier.animateItem(),
-                        )
-                    }
-                }
-            }
-        }
-
-        is FeedUiState.Error -> ErrorState(
-            message = feedErrorMessage(uiState),
-            onRetry = onRetry,
-        )
     }
 }

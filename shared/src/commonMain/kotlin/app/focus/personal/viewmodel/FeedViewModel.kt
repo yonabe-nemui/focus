@@ -11,6 +11,7 @@ import app.focus.personal.network.MisskeyClient
 import app.focus.personal.repository.FeedRepository
 import app.focus.personal.repository.MuteWordStore
 import io.github.aakira.napier.Napier
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -29,7 +30,15 @@ sealed class FeedUiState {
     data class Error(val message: String, val kind: FeedErrorKind = FeedErrorKind.GENERIC) : FeedUiState()
 }
 
-enum class FeedSource { GOOGLE, BLUESKY, MISSKEY }
+enum class FeedSource {
+    GOOGLE,
+    BLUESKY,
+    MISSKEY,
+    ;
+
+    /** SNS ソースか。検索と無限スクロール(ページネーション)は SNS ソースだけが対応する。 */
+    val isSns: Boolean get() = this != GOOGLE
+}
 
 class FeedViewModel(
     private val repository: FeedRepository,
@@ -202,17 +211,32 @@ class FeedViewModel(
         _columnStates.value = _columnStates.value + (source to FeedUiState.Success(emptyList()))
     }
 
-    fun loadCurrentSource() {
+    fun loadCurrentSource() = launchFirstPageLoad(isPullToRefresh = false)
+
+    /** プルリフレッシュ。キャッシュを捨てて読み直し、読み込み中は一覧の代わりにインジケーターを出す。 */
+    fun refresh() = launchFirstPageLoad(isPullToRefresh = true)
+
+    // モバイル単一カラムの初回ページ読み込み。進行中の読み込みは取り消してから始める
+    private fun launchFirstPageLoad(isPullToRefresh: Boolean) {
         currentLoadJob?.cancel()
         currentLoadJob = scope.launch(dispatcher) {
-            _uiState.value = FeedUiState.Loading
+            val source = _currentSource.value
+            if (isPullToRefresh) {
+                _isRefreshing.value = true
+                resetSourceCache(source)
+            } else {
+                _uiState.value = FeedUiState.Loading
+            }
             try {
-                val source = _currentSource.value
-                val newItems = fetchFirstPage(source)
-                updateList(newItems, source)
+                updateList(fetchFirstPage(source), source)
+            } catch (e: CancellationException) {
+                // 新しい読み込みに置き換えられただけなので、エラー表示で上書きしない
+                throw e
             } catch (e: Exception) {
-                Napier.w("loadCurrentSource failed: ${e.message}")
+                Napier.w("first page load failed: ${e.message}")
                 _uiState.value = FeedUiState.Error(e.message.orEmpty())
+            } finally {
+                if (isPullToRefresh) _isRefreshing.value = false
             }
         }
     }
@@ -248,7 +272,7 @@ class FeedViewModel(
     /** 指定ソースの次ページを読み込む(デスクトップのカラム毎の無限スクロール用)。 */
     fun loadMore(source: FeedSource) {
         if (_isLoadingMore.value) return
-        if (source != FeedSource.BLUESKY && source != FeedSource.MISSKEY) return
+        if (!source.isSns) return
 
         scope.launch(dispatcher) {
             _isLoadingMore.value = true
@@ -340,12 +364,11 @@ class FeedViewModel(
         _searchQueries.value = _searchQueries.value + (source to query)
     }
 
-    fun searchFeed(query: String) {
-        val source = _currentSource.value
-        if (source != FeedSource.BLUESKY && source != FeedSource.MISSKEY) return
+    /** 検索を実行する。単一カラム・マルチカラムのどちらで表示中でも、そのソースを読み直す。 */
+    fun search(source: FeedSource, query: String) {
+        if (!source.isSns) return
         setSearchQuery(source, query)
-        resetSourceCache(source)
-        loadCurrentSource()
+        reloadSource(source)
     }
 
     fun loadMuteWords() {
@@ -361,21 +384,8 @@ class FeedViewModel(
         }
     }
 
+    /** ミュートワードを追加し、読み込み済みのフィードにも即時反映する(設定画面・フィードの長押しメニュー共通)。 */
     fun addMuteWord(word: String) {
-        val trimmed = word.trim()
-        if (trimmed.isEmpty()) return
-        scope.launch(dispatcher) {
-            try {
-                repository.addMuteWord(trimmed)
-                _muteWords.value = repository.fetchMuteWords()
-            } catch (e: Exception) {
-                Napier.e("Failed to add mute word", e)
-            }
-        }
-    }
-
-    /** フィードのコンテキストメニューからミュートワードを追加し、表示中のフィードへ即時反映する。 */
-    fun addMuteWordAndRefreshFeed(word: String) {
         val trimmed = word.trim()
         if (trimmed.isEmpty()) return
         scope.launch(dispatcher) {
@@ -384,7 +394,7 @@ class FeedViewModel(
                 _muteWords.value = repository.fetchMuteWords()
                 applyMuteWordToLoadedFeeds(trimmed)
             } catch (e: Exception) {
-                Napier.e("Failed to add mute word from feed", e)
+                Napier.e("Failed to add mute word", e)
             }
         }
     }
@@ -392,9 +402,7 @@ class FeedViewModel(
     // 読み込み済みのキャッシュと表示状態からミュートワードに一致するアイテムを除外する
     private fun applyMuteWordToLoadedFeeds(word: String) {
         FeedSource.entries.forEach { source ->
-            cachedItems[source] = cachedItems[source].orEmpty().filterNot {
-                MuteWordStore.matchesMutedWord("${it.title} ${it.description.orEmpty()}", word)
-            }
+            cachedItems[source] = MuteWordStore.filterItems(cachedItems[source].orEmpty(), listOf(word))
         }
         val current = _uiState.value
         if (current is FeedUiState.Success) {
@@ -428,13 +436,6 @@ class FeedViewModel(
         loadColumn(source)
     }
 
-    fun searchColumnFeed(source: FeedSource, query: String) {
-        if (source != FeedSource.BLUESKY && source != FeedSource.MISSKEY) return
-        setSearchQuery(source, query)
-        resetSourceCache(source)
-        loadColumn(source)
-    }
-
     // デスクトップマルチカラムの状態更新。モバイル側 _uiState には影響させない。
     // cachedItems は両モードで共有（再フェッチを避ける）。
     private fun setColumnState(source: FeedSource, state: FeedUiState) {
@@ -451,24 +452,6 @@ class FeedViewModel(
                 setColumnState(source, FeedUiState.Success(fetchFirstPage(source)))
             } catch (e: Exception) {
                 setColumnState(source, FeedUiState.Error(e.message.orEmpty()))
-            }
-        }
-    }
-
-    fun refresh() {
-        currentLoadJob?.cancel()
-        currentLoadJob = scope.launch(dispatcher) {
-            _isRefreshing.value = true
-            val source = _currentSource.value
-            resetSourceCache(source)
-            try {
-                val newItems = fetchFirstPage(source)
-                updateList(newItems, source)
-            } catch (e: Exception) {
-                Napier.w("refresh failed: ${e.message}")
-                _uiState.value = FeedUiState.Error(e.message.orEmpty())
-            } finally {
-                _isRefreshing.value = false
             }
         }
     }

@@ -5,6 +5,7 @@ import app.focus.personal.model.MisskeySettings
 import app.focus.personal.network.BlueSkyFeedRequest
 import app.focus.personal.network.BlueskyClient
 import app.focus.personal.network.FOCUS_API_KEY_HEADER
+import app.focus.personal.network.FocusJson
 import app.focus.personal.network.GoogleRssClient
 import app.focus.personal.network.MisskeyClient
 import app.focus.personal.network.MisskeyFeedRequest
@@ -17,17 +18,19 @@ import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationCallPipeline
 import io.ktor.server.application.call
 import io.ktor.server.application.install
+import io.ktor.server.application.log
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.netty.Netty
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.request.path
 import io.ktor.server.request.receive
 import io.ktor.server.response.respond
+import io.ktor.server.routing.RoutingContext
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
-import kotlinx.serialization.json.Json
+import kotlinx.coroutines.CancellationException
 import okhttp3.Dns
 import java.net.Inet4Address
 import java.net.Inet6Address
@@ -86,10 +89,25 @@ private object PublicOnlyDns : Dns {
     }
 }
 
+/**
+ * 失敗時は 500 を返す。例外メッセージには上流 API のレスポンス本文が含まれうるため、
+ * クライアントには返さずサーバーログにだけ残す(クライアントはステータスコードしか見ない)。
+ */
+private suspend inline fun RoutingContext.respondInternalErrorOnFailure(block: () -> Unit) {
+    try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        call.application.log.warn("${call.request.path()} failed", e)
+        call.respond(HttpStatusCode.InternalServerError, mapOf("error" to "internal error"))
+    }
+}
+
 // ミュートワードのフィルタはクライアント側（MuteWordStore）で行うため、サーバーは素通しで返す。
 fun Application.module(apiKey: String? = null) {
     install(ContentNegotiation) {
-        json(Json { ignoreUnknownKeys = true })
+        json(FocusJson)
     }
 
     // API キーが設定されている場合は /api 配下を保護する
@@ -110,7 +128,7 @@ fun Application.module(apiKey: String? = null) {
             config { dns(PublicOnlyDns) }
         }
         install(ClientContentNegotiation) {
-            json(Json { ignoreUnknownKeys = true })
+            json(FocusJson)
         }
     }
 
@@ -130,29 +148,23 @@ fun Application.module(apiKey: String? = null) {
                 call.respond(repository.fetchAllGoogleTopics())
             }
             post("/feed/bluesky") {
-                try {
+                respondInternalErrorOnFailure {
                     val request = call.receive<BlueSkyFeedRequest>()
                     val session = request.accessJwt?.takeIf { it.isNotEmpty() }?.let {
                         BlueskySession(accessJwt = it, refreshJwt = "", handle = "", did = "")
                     }
-                    val pagedResult = repository.fetchBlueskyPage(request.query, session, request.cursor)
-                    call.respond(pagedResult)
-                } catch (e: Exception) {
-                    call.respond(HttpStatusCode.InternalServerError, mapOf("error" to (e.message ?: "error")))
+                    call.respond(repository.fetchBlueskyPage(request.query, session, request.cursor))
                 }
             }
             post("/feed/misskey") {
-                try {
+                respondInternalErrorOnFailure {
                     val request = call.receive<MisskeyFeedRequest>()
-                    if (!MisskeyClient.isValidInstanceHost(request.instanceUrl)) {
+                    if (MisskeyClient.isValidInstanceHost(request.instanceUrl)) {
+                        val settings = MisskeySettings(instanceUrl = request.instanceUrl, apiToken = request.apiToken)
+                        call.respond(repository.fetchMisskeyPage(request.query, settings, request.untilId))
+                    } else {
                         call.respond(HttpStatusCode.BadRequest, mapOf("error" to "invalid instance host"))
-                        return@post
                     }
-                    val settings = MisskeySettings(instanceUrl = request.instanceUrl, apiToken = request.apiToken)
-                    val items = repository.fetchMisskeyPage(request.query, settings, request.untilId)
-                    call.respond(items)
-                } catch (e: Exception) {
-                    call.respond(HttpStatusCode.InternalServerError, mapOf("error" to (e.message ?: "error")))
                 }
             }
         }
